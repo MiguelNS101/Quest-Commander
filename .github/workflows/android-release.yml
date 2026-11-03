@@ -1,0 +1,161 @@
+name: Android Build & Release APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag da Release (ex: v1.0.0)"
+        required: false
+        default: "v1.0.0"
+      create_github_release:
+        description: "Publicar APK em GitHub Releases?"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Signed APK & Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do Código
+        uses: actions/checkout@v4
+
+      - name: Configurar JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Aceitar Licenças do Android SDK
+        run: yes | sdkmanager --licenses || true
+
+      - name: Configurar Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Garantir arquivo .env padrão
+        run: |
+          if [ ! -f ".env" ] && [ -f ".env.example" ]; then
+            cp .env.example .env
+          fi
+
+      - name: Gerar Debug Keystore (se ausente)
+        run: |
+          if [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Configurar Release Keystore (Secrets ou Auto-Gerada)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "Usando Keystore de Release configurada nos GitHub Secrets..."
+            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> $GITHUB_ENV
+            echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> $GITHUB_ENV
+          else
+            echo "Secrets de assinatura não definidos. Gerando Keystore de Release padrão para assinar o APK..."
+            STORE_PASS="questcommander123"
+            KEY_PASS="questcommander123"
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -storepass "$STORE_PASS" \
+              -alias upload \
+              -keypass "$KEY_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Quest Commander,OU=Mobile,O=QuestCommander,L=SaoPaulo,S=SP,C=BR"
+            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> $GITHUB_ENV
+            echo "STORE_PASSWORD=$STORE_PASS" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=$KEY_PASS" >> $GITHUB_ENV
+          fi
+
+      - name: Compilar APK Debug e Release
+        run: |
+          gradle :app:assembleDebug :app:assembleRelease --no-daemon
+
+      - name: Preparar e Renomear APKs para Download
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/QuestCommander-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/QuestCommander-release.apk
+          ls -lh dist/
+
+      - name: Upload do Artefato (APK Release & Debug)
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuestCommander-APKs
+          path: |
+            dist/QuestCommander-release.apk
+            dist/QuestCommander-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Definir Nome da Tag de Release
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') ||
+          (github.event_name == 'workflow_dispatch' && inputs.create_github_release == true) ||
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            TAG_NAME="${{ inputs.release_tag }}"
+          else
+            TAG_NAME="v1.0.${{ github.run_number }}"
+          fi
+          echo "RELEASE_TAG=$TAG_NAME" >> $GITHUB_ENV
+
+      - name: Publicar GitHub Release com APKs
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') ||
+          (github.event_name == 'workflow_dispatch' && inputs.create_github_release == true) ||
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Quest Commander ${{ env.RELEASE_TAG }}"
+          generate_release_notes: true
+          body: |
+            ## Quest Commander — Painel de Controle ADB Wireless para Meta Quest 3
+            
+            ### Arquivos para Instalação no Android:
+            - **`QuestCommander-release.apk`**: Versão otimizada e assinada pronta para instalar no celular.
+            - **`QuestCommander-debug.apk`**: Versão de depuração.
+          files: |
+            dist/QuestCommander-release.apk
+            dist/QuestCommander-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,6 @@
+{
+  "name": "Quest Commander",
+  "description": "Wireless ADB remote control panel for Meta Quest 3 with package management, APK sideloading, and VR file explorer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
