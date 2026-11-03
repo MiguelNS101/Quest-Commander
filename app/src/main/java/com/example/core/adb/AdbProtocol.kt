@@ -10,7 +10,8 @@ import java.nio.ByteOrder
  */
 object AdbProtocol {
     const val HEADER_LENGTH = 24
-    const val MAX_PAYLOAD = 4096
+    const val MAX_PAYLOAD = 256 * 1024 // 256 KB modern ADB payload size
+    const val SYNC_DATA_MAX = 64 * 1024 // 64 KB max chunk per SYNC DATA packet
 
     // ADB Commands (32-bit little endian)
     const val CMD_SYNC = 0x434e5953  // "SYNC"
@@ -25,6 +26,7 @@ object AdbProtocol {
     // ADB Protocol Versions
     const val CONNECT_VERSION = 0x01000000
     const val STLS_VERSION = 0x01000000
+    const val VERSION_SKIP_CHECKSUM = 0x01000001
 
     // AUTH Subtypes
     const val AUTH_TYPE_TOKEN = 1

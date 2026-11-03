@@ -92,6 +92,12 @@ fun PackagesTab(
     val isConnected = uiState.connectionState is AdbConnectionState.Connected
     var showBatchConfirmDialog by remember { mutableStateOf(false) }
 
+    androidx.compose.runtime.LaunchedEffect(isConnected) {
+        if (isConnected && uiState.packages.isEmpty() && !uiState.isLoadingPackages) {
+            onRefreshPackages()
+        }
+    }
+
     val filteredPackages = remember(uiState.packages, uiState.packageSearchQuery, uiState.showSystemApps) {
         uiState.packages.filter { pkg ->
             val matchesQuery = uiState.packageSearchQuery.isBlank() ||
@@ -247,7 +253,24 @@ fun PackagesTab(
                 }
             } else if (filteredPackages.isEmpty()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text("Nenhum aplicativo encontrado", color = TextSecondary)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Nenhum aplicativo encontrado nesta categoria", color = TextSecondary)
+                        Button(
+                            onClick = onRefreshPackages,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CyberCyan,
+                                contentColor = DarkObsidian
+                            ),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("RECARREGAR APPS DO QUEST 3", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             } else {
                 LazyColumn(

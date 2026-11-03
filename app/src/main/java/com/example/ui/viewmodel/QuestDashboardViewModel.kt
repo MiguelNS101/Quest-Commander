@@ -422,9 +422,54 @@ class QuestDashboardViewModel @JvmOverloads constructor(
     }
 
     fun refreshAllDeviceData() {
-        refreshDeviceInfo()
-        loadPackages()
-        loadDirectory(_uiState.value.currentDirectory)
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRefreshingDeviceInfo = true,
+                    isLoadingPackages = true,
+                    isLoadingFiles = true
+                )
+            }
+
+            // 1. Device Telemetry & Storage
+            repository.fetchDeviceInfo()
+                .onSuccess { info ->
+                    _uiState.update { it.copy(deviceInfo = info, isRefreshingDeviceInfo = false) }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isRefreshingDeviceInfo = false) }
+                }
+
+            // 2. Installed Packages
+            val includeSys = _uiState.value.showSystemApps
+            repository.listPackages(includeSystem = includeSys)
+                .onSuccess { list ->
+                    _uiState.update { it.copy(packages = list, isLoadingPackages = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingPackages = false,
+                            userMessage = "Erro ao carregar pacotes: ${err.message}"
+                        )
+                    }
+                }
+
+            // 3. File Explorer Directory
+            val targetDir = _uiState.value.currentDirectory
+            repository.listFiles(targetDir)
+                .onSuccess { items ->
+                    _uiState.update { it.copy(fileItems = items, isLoadingFiles = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingFiles = false,
+                            userMessage = "Erro ao ler diretório: ${err.message}"
+                        )
+                    }
+                }
+        }
     }
 
     fun refreshDeviceInfo() {
@@ -584,12 +629,13 @@ class QuestDashboardViewModel @JvmOverloads constructor(
                     onProgress = { progressFraction, statusText ->
                         _uiState.update { state ->
                             val currentLogs = state.sideloadTask.terminalLogs
+                            val updatedLogs = if (statusText.isNotBlank()) currentLogs + statusText else currentLogs
                             val newStatus = if (progressFraction >= 0.75f) SideloadStatus.INSTALLING else SideloadStatus.STREAMING_TO_DEVICE
                             state.copy(
                                 sideloadTask = state.sideloadTask.copy(
                                     progress = progressFraction,
                                     status = newStatus,
-                                    terminalLogs = currentLogs + statusText
+                                    terminalLogs = updatedLogs
                                 )
                             )
                         }

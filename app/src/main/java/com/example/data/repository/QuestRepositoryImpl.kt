@@ -91,45 +91,67 @@ class QuestRepositoryImpl(
 
     override suspend fun fetchDeviceInfo(): Result<QuestDeviceInfo> {
         return try {
-            val modelRaw = adbClient.executeShell("getprop ro.product.model").getOrDefault("Meta Quest 3").trim()
-            val mfgRaw = adbClient.executeShell("getprop ro.product.manufacturer").getOrDefault("Meta").trim()
-            val releaseRaw = adbClient.executeShell("getprop ro.build.version.release").getOrDefault("12").trim()
+            // Execute a single combined shell script to avoid multiple sequential round-trips
+            val combinedCmd = buildString {
+                append("echo \"MODEL:\$(getprop ro.product.model)\"; ")
+                append("echo \"MFG:\$(getprop ro.product.manufacturer)\"; ")
+                append("echo \"REL:\$(getprop ro.build.version.release)\"; ")
+                append("echo \"---BAT---\"; dumpsys battery 2>/dev/null; ")
+                append("echo \"---DF---\"; df -k /sdcard /storage/emulated/0 /data 2>/dev/null")
+            }
 
-            // Battery parsing from dumpsys battery
-            val batteryDump = adbClient.executeShell("dumpsys battery").getOrDefault("")
+            val rawOutput = adbClient.executeShell(combinedCmd).getOrThrow()
+
+            var modelRaw = "Meta Quest 3"
+            var mfgRaw = "Meta"
+            var releaseRaw = "12"
             var level = -1
             var isCharging = false
-            for (line in batteryDump.lines()) {
+
+            val batSection = rawOutput.substringAfter("---BAT---", "").substringBefore("---DF---")
+            val dfSection = rawOutput.substringAfter("---DF---", "")
+
+            for (line in rawOutput.substringBefore("---BAT---").lines()) {
+                val t = line.trim()
+                when {
+                    t.startsWith("MODEL:") -> modelRaw = t.removePrefix("MODEL:").trim().ifEmpty { "Meta Quest 3" }
+                    t.startsWith("MFG:") -> mfgRaw = t.removePrefix("MFG:").trim().ifEmpty { "Meta" }
+                    t.startsWith("REL:") -> releaseRaw = t.removePrefix("REL:").trim().ifEmpty { "12" }
+                }
+            }
+
+            for (line in batSection.lines()) {
                 val trimmed = line.trim()
                 if (trimmed.startsWith("level:")) {
                     level = trimmed.substringAfter(":").trim().toIntOrNull() ?: -1
                 } else if (trimmed.startsWith("status:")) {
                     val status = trimmed.substringAfter(":").trim().toIntOrNull() ?: -1
-                    isCharging = (status == 2)
+                    isCharging = (status == 2 || status == 5)
                 }
             }
 
-            // Storage parsing from df -h /data
-            val dfDump = adbClient.executeShell("df -h /data").getOrDefault("")
+            // Parse df -k (1K-blocks) from /sdcard, /storage/emulated/0, or /data
             var usedStorage = "N/D"
             var freeStorage = "N/D"
             var totalStorage = "N/D"
             var usageRatio = 0f
-            val dfLines = dfDump.lines().filter { it.isNotBlank() }
-            if (dfLines.size >= 2) {
-                val parts = dfLines.last().trim().split(Regex("\\s+"))
-                if (parts.size >= 4) {
-                    totalStorage = parts[1]
-                    usedStorage = parts[2]
-                    freeStorage = parts[3]
-                    val percentPart = parts.firstOrNull { it.endsWith("%") }
-                    val parsedPercent = percentPart?.removeSuffix("%")?.toFloatOrNull()
-                    usageRatio = if (parsedPercent != null) {
-                        (parsedPercent / 100f).coerceIn(0f, 1f)
-                    } else {
-                        val totalBytes = parseStorageToBytes(totalStorage)
-                        val usedBytes = parseStorageToBytes(usedStorage)
-                        if (totalBytes > 0f) (usedBytes / totalBytes).coerceIn(0f, 1f) else 0f
+
+            for (line in dfSection.lines()) {
+                val trimmed = line.trim()
+                if (trimmed.isBlank() || trimmed.startsWith("Filesystem", ignoreCase = true)) continue
+                val parts = trimmed.split(Regex("\\s+"))
+                // Look for 3 consecutive numeric columns: [1K-blocks, Used, Available]
+                val numericCols = parts.mapNotNull { it.toLongOrNull() }
+                if (numericCols.size >= 3) {
+                    val totalKb = numericCols[0]
+                    val usedKb = numericCols[1]
+                    val availKb = numericCols[2]
+                    if (totalKb > 102400L) { // At least 100 MB to be main storage
+                        totalStorage = formatKilobytes(totalKb)
+                        usedStorage = formatKilobytes(usedKb)
+                        freeStorage = formatKilobytes(availKb)
+                        usageRatio = (usedKb.toFloat() / totalKb.toFloat()).coerceIn(0f, 1f)
+                        break
                     }
                 }
             }
@@ -161,42 +183,62 @@ class QuestRepositoryImpl(
         }
     }
 
-    private fun parseStorageToBytes(value: String): Float {
-        val clean = value.trim().uppercase(Locale.ROOT)
-        val number = clean.takeWhile { it.isDigit() || it == '.' || it == ',' }
-            .replace(',', '.')
-            .toFloatOrNull() ?: return 0f
-        return when {
-            clean.endsWith("T") || clean.endsWith("TB") || clean.endsWith("TIB") -> number * 1024f * 1024f * 1024f * 1024f
-            clean.endsWith("G") || clean.endsWith("GB") || clean.endsWith("GIB") -> number * 1024f * 1024f * 1024f
-            clean.endsWith("M") || clean.endsWith("MB") || clean.endsWith("MIB") -> number * 1024f * 1024f
-            clean.endsWith("K") || clean.endsWith("KB") || clean.endsWith("KIB") -> number * 1024f
-            else -> number
+    private fun formatKilobytes(kb: Long): String {
+        val gb = kb / (1024.0 * 1024.0)
+        return if (gb >= 1.0) {
+            String.format(Locale.getDefault(), "%.1f GB", gb)
+        } else {
+            val mb = kb / 1024.0
+            String.format(Locale.getDefault(), "%.0f MB", mb)
         }
     }
 
     override suspend fun listPackages(includeSystem: Boolean): Result<List<QuestPackage>> {
-        val cmd = if (includeSystem) "pm list packages" else "pm list packages -3"
-        val shellRes = adbClient.executeShell(cmd)
+        val primaryCmd = if (includeSystem) {
+            "pm list packages --user 0 2>/dev/null || pm list packages 2>/dev/null || cmd package list packages 2>/dev/null"
+        } else {
+            "pm list packages --user 0 -3 2>/dev/null || pm list packages -3 2>/dev/null || cmd package list packages -3 2>/dev/null"
+        }
 
-        return shellRes.map { output ->
-            output.lines()
-                .map { it.trim() }
-                .filter { it.startsWith("package:") }
-                .map { line ->
-                    val pkgName = line.removePrefix("package:").trim()
-                    val isSystem = pkgName.startsWith("com.android") ||
-                            pkgName.startsWith("com.oculus") ||
-                            pkgName.startsWith("com.facebook") ||
-                            pkgName.startsWith("android")
-                    QuestPackage(packageName = pkgName, isSystemApp = isSystem)
-                }
-                .sortedBy { it.packageName.lowercase(Locale.ROOT) }
+        val shellRes = adbClient.executeShell(primaryCmd)
+        return shellRes.mapCatching { output ->
+            var parsed = parsePackageLines(output)
+
+            // Fallback: if '-3' returned empty (e.g. Horizon OS package restrictions), query all packages and filter user/VR apps
+            if (parsed.isEmpty() && !includeSystem) {
+                val fallbackOutput = adbClient.executeShell(
+                    "pm list packages 2>/dev/null || cmd package list packages 2>/dev/null"
+                ).getOrDefault("")
+                parsed = parsePackageLines(fallbackOutput).filter { !it.isSystemApp }
+            }
+
+            parsed
         }
     }
 
+    private fun parsePackageLines(output: String): List<QuestPackage> {
+        return output.lines()
+            .map { it.trim() }
+            .filter { it.contains("package:") }
+            .map { line ->
+                val pkgName = line.substringAfter("package:").trim()
+                val isSystem = pkgName.startsWith("com.android.") ||
+                        pkgName == "android" ||
+                        pkgName.startsWith("android.") ||
+                        pkgName.startsWith("com.qualcomm.") ||
+                        pkgName.startsWith("com.qti.") ||
+                        pkgName.startsWith("com.oculus.os.") ||
+                        pkgName.startsWith("com.oculus.system") ||
+                        pkgName.startsWith("com.meta.horizon.platform")
+                QuestPackage(packageName = pkgName, isSystemApp = isSystem)
+            }
+            .filter { it.packageName.isNotBlank() }
+            .distinctBy { it.packageName }
+            .sortedBy { it.packageName.lowercase(Locale.ROOT) }
+    }
+
     override suspend fun uninstallPackage(packageName: String): Result<Boolean> {
-        val result = adbClient.executeShell("pm uninstall $packageName")
+        val result = adbClient.executeShell("pm uninstall --user 0 $packageName 2>&1 || pm uninstall $packageName 2>&1")
         return result.map { output ->
             output.contains("Success", ignoreCase = true)
         }
@@ -217,49 +259,59 @@ class QuestRepositoryImpl(
     }
 
     override suspend fun launchPackage(packageName: String): Result<String> {
-        return adbClient.executeShell("monkey -p $packageName -c android.intent.category.LAUNCHER 1")
+        return adbClient.executeShell("monkey -p $packageName -c android.intent.category.LAUNCHER 1 2>/dev/null || monkey -p $packageName 1 2>/dev/null")
     }
 
     override suspend fun listFiles(directoryPath: String): Result<List<QuestFileItem>> {
         val cleanPath = if (directoryPath.endsWith("/")) directoryPath else "$directoryPath/"
 
-        // Use stat command for accurate metadata formatting, fallback to ls if needed
-        val statCmd = "stat -c \"%F|%s|%Y|%n\" \"$cleanPath\"* 2>/dev/null"
+        // Single-pass stat with explicit sentinel so empty folders (like /sdcard/Podcasts) succeed immediately
+        val statCmd = "stat -c \"%F|%s|%Y|%n\" \"$cleanPath\"* \"$cleanPath\".* 2>/dev/null; echo \"__QUEST_STAT_END__\""
         val statResult = adbClient.executeShell(statCmd)
 
-        if (statResult.isSuccess && statResult.getOrNull()?.isNotBlank() == true) {
-            val items = mutableListOf<QuestFileItem>()
-            val lines = statResult.getOrNull()!!.lines()
-            val dateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+        if (statResult.isSuccess) {
+            val rawOut = statResult.getOrNull().orEmpty()
+            if (rawOut.contains("__QUEST_STAT_END__")) {
+                val items = mutableListOf<QuestFileItem>()
+                val lines = rawOut.lines()
+                val dateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
 
-            for (line in lines) {
-                if (line.isBlank()) continue
-                val parts = line.split("|")
-                if (parts.size >= 4) {
-                    val type = parts[0].trim()
-                    val size = parts[1].trim().toLongOrNull() ?: 0L
-                    val epochSec = parts[2].trim().toLongOrNull() ?: 0L
-                    val fullPath = parts[3].trim()
-                    val name = fullPath.substringAfterLast("/")
-                    val isDir = type.contains("directory", ignoreCase = true)
-                    val dateFormatted = if (epochSec > 0) dateFormat.format(Date(epochSec * 1000L)) else ""
+                for (line in lines) {
+                    val trimmed = line.trim()
+                    if (trimmed.isBlank() || trimmed == "__QUEST_STAT_END__") continue
+                    val parts = trimmed.split("|")
+                    if (parts.size >= 4) {
+                        val type = parts[0].trim()
+                        val size = parts[1].trim().toLongOrNull() ?: 0L
+                        val epochSec = parts[2].trim().toLongOrNull() ?: 0L
+                        val fullPath = parts.subList(3, parts.size).joinToString("|").trim()
+                        val name = fullPath.substringAfterLast("/")
+                        if (name == "." || name == ".." || name.isBlank()) continue
 
-                    items.add(
-                        QuestFileItem(
-                            name = name,
-                            path = fullPath,
-                            isDirectory = isDir,
-                            sizeBytes = size,
-                            dateModified = dateFormatted
+                        val isDir = type.contains("directory", ignoreCase = true) ||
+                                type.contains("symbolic link", ignoreCase = true)
+                        val dateFormatted = if (epochSec > 0) dateFormat.format(Date(epochSec * 1000L)) else ""
+
+                        items.add(
+                            QuestFileItem(
+                                name = name,
+                                path = if (fullPath.startsWith("/")) fullPath else cleanPath + name,
+                                isDirectory = isDir,
+                                sizeBytes = size,
+                                dateModified = dateFormatted
+                            )
                         )
-                    )
+                    }
                 }
+                return Result.success(
+                    items.distinctBy { it.path }
+                        .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) }))
+                )
             }
-            return Result.success(items.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) })))
         }
 
         // Fallback: ls -la
-        val lsCmd = "ls -la \"$cleanPath\""
+        val lsCmd = "ls -la \"$cleanPath\" 2>/dev/null"
         val lsResult = adbClient.executeShell(lsCmd)
         return lsResult.map { output ->
             val items = mutableListOf<QuestFileItem>()
@@ -269,10 +321,10 @@ class QuestRepositoryImpl(
                 val parts = trimmed.split(Regex("\\s+"))
                 if (parts.size >= 8) {
                     val perms = parts[0]
-                    val isDir = perms.startsWith("d")
+                    val isDir = perms.startsWith("d") || perms.startsWith("l")
                     val size = parts[4].toLongOrNull() ?: 0L
-                    val name = parts.subList(7, parts.size).joinToString(" ")
-                    if (name == "." || name == "..") continue
+                    val name = parts.subList(7, parts.size).joinToString(" ").substringBefore(" -> ")
+                    if (name == "." || name == ".." || name.isBlank()) continue
 
                     items.add(
                         QuestFileItem(
@@ -308,16 +360,24 @@ class QuestRepositoryImpl(
         onProgress: (Float, String) -> Unit
     ): Result<String> {
         val tempRemotePath = "/data/local/tmp/sideload_${System.currentTimeMillis()}.apk"
-        onProgress(0.05f, "Iniciando transferência para $tempRemotePath...")
+        onProgress(0.05f, "Iniciando transferência via ADB SYNC para $tempRemotePath...")
 
-        // Step 1: Stream bytes
+        var lastLoggedBucket = -1
         val pushResult = adbClient.pushFileStream(
             source = source,
             remotePath = tempRemotePath,
             totalBytes = fileSizeBytes,
             onProgress = { progressFraction ->
                 val scaledProgress = 0.05f + (progressFraction * 0.70f) // 5% to 75%
-                onProgress(scaledProgress, "Transferindo APK: ${(progressFraction * 100).toInt()}%")
+                val pct = (progressFraction * 100).toInt()
+                val bucket = pct / 20 // Log at 0%, 20%, 40%, 60%, 80%, 100%
+                val logMsg = if (bucket != lastLoggedBucket) {
+                    lastLoggedBucket = bucket
+                    "Transferindo APK para o Quest 3: $pct%"
+                } else {
+                    ""
+                }
+                onProgress(scaledProgress, logMsg)
             }
         )
 
@@ -327,20 +387,23 @@ class QuestRepositoryImpl(
         }
 
         // Step 2: Install APK via pm install -r -d -g
-        onProgress(0.80f, "Executando 'pm install -r -d -g' no Meta Quest 3...")
-        val installOutputRes = adbClient.executeShell("pm install -r -d -g \"$tempRemotePath\"")
+        onProgress(0.80f, "Transferência 100%! Executando 'pm install -r -d -g' no Meta Quest 3...")
+        val installOutputRes = adbClient.executeShell("pm install -r -d -g \"$tempRemotePath\" 2>&1")
 
         // Step 3: Cleanup temporary file
         onProgress(0.95f, "Limpando arquivo temporário...")
         adbClient.executeShell("rm -f \"$tempRemotePath\"")
 
-        val output = installOutputRes.getOrDefault("")
+        val output = installOutputRes.getOrDefault("").trim()
         return if (output.contains("Success", ignoreCase = true)) {
             onProgress(1.0f, "Instalação concluída com sucesso!")
             Result.success(output)
         } else {
-            onProgress(1.0f, "Erro na instalação: $output")
-            Result.failure(Exception(output.ifEmpty { "Falha na instalação do APK (Código desconhecido)" }))
+            val errorDetail = output.ifEmpty {
+                installOutputRes.exceptionOrNull()?.message ?: "Falha na instalação do APK"
+            }
+            onProgress(1.0f, "Erro na instalação: $errorDetail")
+            Result.failure(Exception(errorDetail))
         }
     }
 
