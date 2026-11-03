@@ -20,9 +20,11 @@ object AdbProtocol {
     const val CMD_CLSE = 0x45534c43  // "CLSE"
     const val CMD_WRTE = 0x45545257  // "WRTE"
     const val CMD_AUTH = 0x48545541  // "AUTH"
+    const val CMD_STLS = 0x534c5453  // "STLS" (Android 11+ Wireless Debugging TLS upgrade)
 
     // ADB Protocol Versions
     const val CONNECT_VERSION = 0x01000000
+    const val STLS_VERSION = 0x01000000
 
     // AUTH Subtypes
     const val AUTH_TYPE_TOKEN = 1
@@ -52,6 +54,7 @@ object AdbProtocol {
             CMD_CLSE -> "CLSE"
             CMD_WRTE -> "WRTE"
             CMD_AUTH -> "AUTH"
+            CMD_STLS -> "STLS"
             else -> "UNKNOWN(0x${Integer.toHexString(command)})"
         }
 

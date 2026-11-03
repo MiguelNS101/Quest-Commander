@@ -47,15 +47,24 @@ class QuestRepositoryImpl(
 
         return result.fold(
             onSuccess = { banner ->
-                _connectionState.value = AdbConnectionState.Connected(trimmedHost, banner)
+                _connectionState.value = AdbConnectionState.Connected("$trimmedHost:$port", banner)
                 Result.success(Unit)
             },
             onFailure = { error ->
+                val rawMsg = error.message ?: ""
+                val friendlyMsg = when {
+                    rawMsg.contains("ECONNREFUSED", ignoreCase = true) ->
+                        "Conexão recusada em $trimmedHost:$port (ECONNREFUSED). Se você ativou a 'Depuração Sem Fio' direto no Quest 3, a porta inicial NÃO é 5555 (use a porta de 5 dígitos exibida no Quest ou clique em 'Buscar Porta Dinâmica'). Verifique também se o IP não tem erro de digitação (ex: 192.168 vs 192.169)."
+                    rawMsg.contains("timeout", ignoreCase = true) || rawMsg.contains("ETIMEDOUT", ignoreCase = true) ->
+                        "Tempo esgotado ao conectar em $trimmedHost:$port. Verifique se o IP está na mesma sub-rede Wi-Fi do celular e se a tela do Quest 3 está ligada."
+                    else ->
+                        rawMsg.ifBlank { "Falha ao conectar via ADB Wi-Fi." }
+                }
                 _connectionState.value = AdbConnectionState.Error(
-                    error.message ?: "Falha ao conectar via ADB Wi-Fi. Verifique se o Quest 3 está ligado e com depuração sem fio ativa.",
+                    friendlyMsg,
                     trimmedHost
                 )
-                Result.failure(error)
+                Result.failure(Exception(friendlyMsg, error))
             }
         )
     }
@@ -72,6 +81,10 @@ class QuestRepositoryImpl(
 
     override suspend fun rebootDevice(): Result<String> {
         return adbClient.executeShell("reboot")
+    }
+
+    override suspend fun enableTcpIp5555(): Result<String> {
+        return adbClient.enableTcpIpMode(5555)
     }
 
     override suspend fun fetchDeviceInfo(): Result<QuestDeviceInfo> {

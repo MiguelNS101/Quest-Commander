@@ -19,6 +19,7 @@ interface QuestRepository {
 
     suspend fun wakeDevice(): Result<String>
     suspend fun rebootDevice(): Result<String>
+    suspend fun enableTcpIp5555(): Result<String>
     suspend fun fetchDeviceInfo(): Result<QuestDeviceInfo>
 
     suspend fun listPackages(includeSystem: Boolean = false): Result<List<QuestPackage>>

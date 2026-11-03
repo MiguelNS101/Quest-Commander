@@ -221,7 +221,13 @@ fun MainScreen(
                         onDisconnectClick = viewModel::disconnect,
                         onWakeQuestClick = viewModel::wakeUpQuest,
                         onRebootClick = viewModel::rebootQuest,
-                        onRefreshTelemetryClick = viewModel::refreshDeviceInfo
+                        onRefreshTelemetryClick = viewModel::refreshDeviceInfo,
+                        onApplySubnetFixClick = viewModel::applySuggestedIpFix,
+                        onScanNetworkClick = viewModel::scanNetworkForQuest,
+                        onScanDynamicPortClick = viewModel::scanDynamicPortOnCurrentIp,
+                        onSelectDiscoveredDevice = viewModel::selectDiscoveredDevice,
+                        onLockPort5555Click = viewModel::lockQuestToPort5555,
+                        onActivateOverUsbClick = viewModel::activateAdbOverUsbOtg
                     )
 
                     NavigationTab.APPS -> PackagesTab(

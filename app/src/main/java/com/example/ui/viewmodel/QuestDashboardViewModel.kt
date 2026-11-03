@@ -6,6 +6,10 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.adb.AdbKeyManager
+import com.example.core.adb.AdbNetworkScanner
+import com.example.core.adb.DiscoveredAdbDevice
+import com.example.core.adb.UsbAdbActivator
 import com.example.data.repository.QuestRepository
 import com.example.data.repository.QuestRepositoryImpl
 import com.example.domain.model.AdbConnectionState
@@ -15,6 +19,7 @@ import com.example.domain.model.QuestPackage
 import com.example.domain.model.SideloadStatus
 import com.example.domain.model.SideloadTask
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +30,11 @@ import kotlinx.coroutines.withContext
 data class QuestDashboardUiState(
     val ipAddress: String = "192.168.1.",
     val port: String = "5555",
+    val localPhoneIp: String? = null,
+    val suggestedIpFix: String? = null,
+    val isScanningNetwork: Boolean = false,
+    val scanStatusMessage: String? = null,
+    val discoveredDevices: List<DiscoveredAdbDevice> = emptyList(),
     val connectionState: AdbConnectionState = AdbConnectionState.Disconnected,
     val deviceInfo: QuestDeviceInfo? = null,
     val isRefreshingDeviceInfo: Boolean = false,
@@ -62,12 +72,22 @@ class QuestDashboardViewModel @JvmOverloads constructor(
 ) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences("quest_commander_prefs", Context.MODE_PRIVATE)
+    private val networkScanner = AdbNetworkScanner(application)
+    private val usbAdbActivator = UsbAdbActivator(application, AdbKeyManager(application))
 
     private val _uiState = MutableStateFlow(
-        QuestDashboardUiState(
-            ipAddress = prefs.getString("last_ip", "192.168.1.") ?: "192.168.1.",
-            port = prefs.getString("last_port", "5555") ?: "5555"
-        )
+        run {
+            val phoneIp = networkScanner.getLocalWifiIpv4()
+            val defaultPrefix = phoneIp?.substringBeforeLast(".")?.plus(".") ?: "192.168.1."
+            val savedIp = prefs.getString("last_ip", defaultPrefix) ?: defaultPrefix
+            val savedPort = prefs.getString("last_port", "5555") ?: "5555"
+            QuestDashboardUiState(
+                ipAddress = savedIp,
+                port = savedPort,
+                localPhoneIp = phoneIp,
+                suggestedIpFix = networkScanner.getSuggestedSubnetFix(savedIp)
+            )
+        }
     )
     val uiState: StateFlow<QuestDashboardUiState> = _uiState.asStateFlow()
 
@@ -87,13 +107,161 @@ class QuestDashboardViewModel @JvmOverloads constructor(
     }
 
     fun updateIpAddress(newIp: String) {
-        _uiState.update { it.copy(ipAddress = newIp) }
+        // Support pasting "192.168.1.13:41235" directly into the IP field
+        if (newIp.contains(":")) {
+            val parts = newIp.split(":", limit = 2)
+            val ipPart = parts[0].trim()
+            val portPart = parts[1].trim()
+            val phoneIp = networkScanner.getLocalWifiIpv4()
+            val suggestion = networkScanner.getSuggestedSubnetFix(ipPart)
+            _uiState.update {
+                it.copy(
+                    ipAddress = ipPart,
+                    port = portPart.ifBlank { it.port },
+                    localPhoneIp = phoneIp,
+                    suggestedIpFix = suggestion
+                )
+            }
+            prefs.edit().putString("last_ip", ipPart).putString("last_port", portPart).apply()
+            return
+        }
+
+        val phoneIp = networkScanner.getLocalWifiIpv4()
+        val suggestion = networkScanner.getSuggestedSubnetFix(newIp)
+        _uiState.update {
+            it.copy(
+                ipAddress = newIp,
+                localPhoneIp = phoneIp,
+                suggestedIpFix = suggestion
+            )
+        }
         prefs.edit().putString("last_ip", newIp).apply()
     }
 
     fun updatePort(newPort: String) {
         _uiState.update { it.copy(port = newPort) }
         prefs.edit().putString("last_port", newPort).apply()
+    }
+
+    fun applySuggestedIpFix() {
+        val suggested = _uiState.value.suggestedIpFix ?: return
+        updateIpAddress(suggested)
+        _uiState.update { it.copy(userMessage = "IP corrigido para a mesma sub-rede do celular: $suggested") }
+    }
+
+    fun scanNetworkForQuest() {
+        if (_uiState.value.isScanningNetwork) return
+        viewModelScope.launch {
+            val phoneIp = networkScanner.getLocalWifiIpv4()
+            _uiState.update {
+                it.copy(
+                    isScanningNetwork = true,
+                    localPhoneIp = phoneIp,
+                    scanStatusMessage = "Iniciando varredura na rede Wi-Fi...",
+                    discoveredDevices = emptyList()
+                )
+            }
+            addTerminalLog("Escaneando rede Wi-Fi local em busca do Meta Quest 3...")
+
+            val found = networkScanner.scanNetworkForAdbDevices { msg ->
+                _uiState.update { it.copy(scanStatusMessage = msg) }
+            }
+
+            if (found.isNotEmpty()) {
+                val first = found.first()
+                updateIpAddress(first.ipAddress)
+                updatePort(first.port.toString())
+                _uiState.update {
+                    it.copy(
+                        isScanningNetwork = false,
+                        scanStatusMessage = null,
+                        discoveredDevices = found,
+                        userMessage = "Dispositivo encontrado: ${first.ipAddress}:${first.port}!"
+                    )
+                }
+                addTerminalLog("Dispositivos ADB encontrados: ${found.joinToString { "${it.ipAddress}:${it.port}" }}")
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isScanningNetwork = false,
+                        scanStatusMessage = null,
+                        userMessage = "Nenhum dispositivo na porta 5555/mDNS encontrado. Se ativou a Depuração Sem Fio direto no Quest, digite o IP do Quest e use 'Buscar Porta Dinâmica'."
+                    )
+                }
+            }
+        }
+    }
+
+    fun scanDynamicPortOnCurrentIp() {
+        if (_uiState.value.isScanningNetwork) return
+        val targetIp = _uiState.value.ipAddress.trim()
+        if (targetIp.isBlank() || targetIp.endsWith(".")) {
+            _uiState.update { it.copy(userMessage = "Digite o IP completo do Quest 3 (ex: 192.168.1.13) antes de buscar a porta") }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningNetwork = true,
+                    scanStatusMessage = "Buscando porta aberta da Depuração Sem Fio em $targetIp..."
+                )
+            }
+            addTerminalLog("Escaneando portas da Depuração Sem Fio em $targetIp...")
+
+            val ports = networkScanner.scanPortsOnHost(targetIp) { _, msg ->
+                _uiState.update { it.copy(scanStatusMessage = msg) }
+            }
+
+            if (ports.isNotEmpty()) {
+                val foundPort = ports.first()
+                updatePort(foundPort.toString())
+                _uiState.update {
+                    it.copy(
+                        isScanningNetwork = false,
+                        scanStatusMessage = null,
+                        userMessage = "Porta ADB $foundPort encontrada em $targetIp! Conectando..."
+                    )
+                }
+                addTerminalLog("Porta aberta descoberta em $targetIp:$foundPort. Iniciando conexão...")
+                repository.connect(targetIp, foundPort)
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isScanningNetwork = false,
+                        scanStatusMessage = null,
+                        userMessage = "Nenhuma porta ADB aberta encontrada em $targetIp. Verifique se a 'Depuração Sem Fio' está ativa no Quest 3 e se o óculos está com a tela ligada."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectDiscoveredDevice(device: DiscoveredAdbDevice) {
+        updateIpAddress(device.ipAddress)
+        updatePort(device.port.toString())
+        connect()
+    }
+
+    fun lockQuestToPort5555() {
+        val ip = _uiState.value.ipAddress.trim()
+        viewModelScope.launch {
+            addTerminalLog("Ativando modo TCP/IP fixo na porta 5555 (tcpip:5555)...")
+            val res = repository.enableTcpIp5555()
+            res.onSuccess { msg ->
+                addTerminalLog("Quest 3 configurado para porta fixa 5555: $msg")
+                updatePort("5555")
+                _uiState.update {
+                    it.copy(userMessage = "Porta 5555 ativada no Quest 3! Reconectando na porta 5555...")
+                }
+                delay(1500)
+                repository.connect(ip, 5555)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(userMessage = "Falha ao fixar porta 5555: ${err.message}")
+                }
+            }
+        }
     }
 
     fun connect() {
@@ -106,21 +274,89 @@ class QuestDashboardViewModel @JvmOverloads constructor(
 
         viewModelScope.launch {
             addTerminalLog("Conectando ao Meta Quest 3 em $ip:$portInt...")
-            repository.connect(ip, portInt)
+            val res = repository.connect(ip, portInt)
+            if (res.isFailure) {
+                val errMsg = res.exceptionOrNull()?.message ?: ""
+                if (errMsg.contains("ECONNREFUSED", ignoreCase = true) || errMsg.contains("recusada", ignoreCase = true)) {
+                    addTerminalLog("Porta $portInt recusada em $ip. Varrendo portas dinâmicas (30000-60999) automaticamente...")
+                    _uiState.update {
+                        it.copy(
+                            isScanningNetwork = true,
+                            scanStatusMessage = "Porta $portInt fechada. Buscando porta da Depuração Sem Fio em $ip..."
+                        )
+                    }
+                    val openPorts = networkScanner.scanPortsOnHost(ip) { _, msg ->
+                        _uiState.update { it.copy(scanStatusMessage = msg) }
+                    }
+                    _uiState.update { it.copy(isScanningNetwork = false, scanStatusMessage = null) }
+
+                    val alternativePorts = openPorts.filter { it != portInt }
+                    if (alternativePorts.isNotEmpty()) {
+                        val discoveredPort = alternativePorts.first()
+                        updatePort(discoveredPort.toString())
+                        addTerminalLog("Porta aberta encontrada em $ip:$discoveredPort! Conectando...")
+                        repository.connect(ip, discoveredPort)
+                    } else {
+                        val msg = "O Quest 3 ($ip) recusou conexão na porta 5555 e não há nenhuma porta de Depuração Sem Fio aberta (30000-60999). " +
+                                "Para ativar sem PC: conecte um cabo USB-C entre seu celular e o Quest 3 por 5 segundos e toque em 'Ativar Porta 5555 via Cabo USB (OTG)' abaixo!"
+                        addTerminalLog(msg)
+                        _uiState.update { it.copy(userMessage = "ADB Wi-Fi desligado no Quest 3. Ative via Cabo USB no celular ou nas Configurações do Quest!") }
+                    }
+                }
+            }
         }
     }
 
     fun reconnect() {
-        val ip = _uiState.value.ipAddress.trim()
-        val portInt = _uiState.value.port.toIntOrNull() ?: 5555
-        if (ip.isBlank()) {
-            _uiState.update { it.copy(userMessage = "Informe o endereço IP na aba Conexão para reconectar") }
-            return
-        }
+        connect()
+    }
 
+    fun activateAdbOverUsbOtg() {
+        if (_uiState.value.isScanningNetwork) return
         viewModelScope.launch {
-            addTerminalLog("Reconectando ao Meta Quest 3 em $ip:$portInt...")
-            repository.connect(ip, portInt)
+            _uiState.update {
+                it.copy(
+                    isScanningNetwork = true,
+                    scanStatusMessage = "Procurando Quest 3 conectado via Cabo USB-C no celular..."
+                )
+            }
+            addTerminalLog("Iniciando ativação do ADB Wi-Fi (Porta 5555) via Cabo USB OTG...")
+
+            val res = usbAdbActivator.activateTcpIp5555OverUsb { status ->
+                _uiState.update { it.copy(scanStatusMessage = status) }
+                addTerminalLog(status)
+            }
+
+            res.onSuccess { activation ->
+                val targetIp = activation.detectedQuestIp ?: _uiState.value.ipAddress.trim()
+                if (activation.detectedQuestIp != null) {
+                    updateIpAddress(activation.detectedQuestIp)
+                }
+                updatePort("5555")
+                addTerminalLog(activation.message)
+                _uiState.update {
+                    it.copy(
+                        isScanningNetwork = false,
+                        scanStatusMessage = null,
+                        userMessage = activation.message
+                    )
+                }
+                if (targetIp.isNotBlank() && !targetIp.endsWith(".")) {
+                    delay(1800)
+                    addTerminalLog("Conectando automaticamente ao Quest 3 via Wi-Fi em $targetIp:5555...")
+                    repository.connect(targetIp, 5555)
+                }
+            }.onFailure { err ->
+                val errorText = err.message ?: "Falha ao ativar ADB via Cabo USB"
+                addTerminalLog("USB OTG: $errorText")
+                _uiState.update {
+                    it.copy(
+                        isScanningNetwork = false,
+                        scanStatusMessage = null,
+                        userMessage = errorText
+                    )
+                }
+            }
         }
     }
 

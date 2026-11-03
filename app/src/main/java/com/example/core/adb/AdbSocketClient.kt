@@ -6,6 +6,7 @@ import com.example.core.adb.AdbProtocol.CMD_CLSE
 import com.example.core.adb.AdbProtocol.CMD_CNXN
 import com.example.core.adb.AdbProtocol.CMD_OKAY
 import com.example.core.adb.AdbProtocol.CMD_OPEN
+import com.example.core.adb.AdbProtocol.CMD_STLS
 import com.example.core.adb.AdbProtocol.CMD_WRTE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -19,10 +20,12 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLSocket
 
 /**
- * Robust TCP socket client managing low-level ADB packet framing,
- * RSA authorization handshake, shell execution, and file streaming.
+ * Robust TCP/TLS socket client managing low-level ADB packet framing,
+ * RSA authorization handshake, STLS (Android 11+ Wireless Debugging TLS 1.3),
+ * shell execution, and file streaming.
  */
 class AdbSocketClient(private val keyManager: AdbKeyManager) {
 
@@ -40,7 +43,8 @@ class AdbSocketClient(private val keyManager: AdbKeyManager) {
         private set
 
     /**
-     * Connects to Meta Quest 3 over TCP port 5555 and performs RSA handshake.
+     * Connects to Meta Quest 3 over TCP (port 5555 or Wireless Debugging dynamic port)
+     * and performs RSA AUTH or STLS (TLS 1.3) handshake.
      * @param onAwaitingAuth Callback invoked when Quest 3 needs user confirmation in VR.
      */
     suspend fun connect(
@@ -58,12 +62,11 @@ class AdbSocketClient(private val keyManager: AdbKeyManager) {
                 newSocket.keepAlive = true
                 newSocket.connect(InetSocketAddress(host, port), timeoutMs)
 
-                val input = BufferedInputStream(newSocket.getInputStream(), 65536)
-                val output = BufferedOutputStream(newSocket.getOutputStream(), 65536)
+                // Use unbuffered streams during handshake so SSLSocket upgrade doesn't lose buffered bytes
+                var rawInput = newSocket.getInputStream()
+                var rawOutput = newSocket.getOutputStream()
 
                 socket = newSocket
-                inputStream = input
-                outputStream = output
 
                 // Step 1: Send initial CNXN message
                 val connectPayload = "host::QuestCommander\u0000".toByteArray(Charsets.UTF_8)
@@ -73,11 +76,39 @@ class AdbSocketClient(private val keyManager: AdbKeyManager) {
                     arg1 = AdbProtocol.MAX_PAYLOAD,
                     payload = connectPayload
                 )
-                writeMessage(output, cnxnMsg)
+                writeMessage(rawOutput, cnxnMsg)
 
                 // Step 2: Read response
-                var resp = readMessage(input)
+                var resp = readMessage(rawInput)
                 Log.d(TAG, "Initial response: ${resp.commandName()}")
+
+                // Android 11+ / Quest 3 Wireless Debugging TLS upgrade (STLS)
+                if (resp.command == CMD_STLS) {
+                    Log.d(TAG, "Server requested STLS upgrade, sending STLS response and starting TLS 1.3...")
+                    val stlsReply = AdbProtocol.createMessage(
+                        command = CMD_STLS,
+                        arg0 = AdbProtocol.STLS_VERSION,
+                        arg1 = 0
+                    )
+                    writeMessage(rawOutput, stlsReply)
+
+                    val sslContext = keyManager.createSslContext()
+                    val sslSocket = sslContext.socketFactory.createSocket(
+                        newSocket,
+                        host,
+                        port,
+                        true
+                    ) as SSLSocket
+                    sslSocket.useClientMode = true
+                    sslSocket.startHandshake()
+
+                    socket = sslSocket
+                    rawInput = sslSocket.inputStream
+                    rawOutput = sslSocket.outputStream
+
+                    resp = readMessage(rawInput)
+                    Log.d(TAG, "Post-STLS response: ${resp.commandName()}")
+                }
 
                 if (resp.command == CMD_AUTH) {
                     val token = resp.payload
@@ -92,8 +123,8 @@ class AdbSocketClient(private val keyManager: AdbKeyManager) {
                             arg1 = 0,
                             payload = signature
                         )
-                        writeMessage(output, authSigMsg)
-                        resp = readMessage(input)
+                        writeMessage(rawOutput, authSigMsg)
+                        resp = readMessage(rawInput)
                         Log.d(TAG, "Signature response: ${resp.commandName()}")
                     } catch (e: Exception) {
                         Log.w(TAG, "Signature authentication failed, falling back to public key", e)
@@ -109,22 +140,24 @@ class AdbSocketClient(private val keyManager: AdbKeyManager) {
                             arg1 = 0,
                             payload = pubKeyPayload
                         )
-                        writeMessage(output, authPubMsg)
+                        writeMessage(rawOutput, authPubMsg)
 
                         // Wait for CNXN after user taps "Allow" inside Quest 3
-                        resp = readMessage(input)
+                        resp = readMessage(rawInput)
                         Log.d(TAG, "PublicKey response: ${resp.commandName()}")
                     }
                 }
 
                 if (resp.command == CMD_CNXN) {
+                    inputStream = BufferedInputStream(rawInput, 65536)
+                    outputStream = BufferedOutputStream(rawOutput, 65536)
                     isConnected = true
                     connectedDeviceBanner = String(resp.payload, Charsets.UTF_8).trim()
                     Log.i(TAG, "Connected to Quest 3: $connectedDeviceBanner")
                     Result.success(connectedDeviceBanner)
                 } else {
                     disconnectInternal()
-                    Result.failure(IllegalStateException("Unexpected handshake response: ${resp.commandName()}"))
+                    Result.failure(IllegalStateException("Resposta de handshake inesperada: ${resp.commandName()}"))
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to connect to Quest 3 at $host:$port", e)
@@ -184,6 +217,57 @@ class AdbSocketClient(private val keyManager: AdbKeyManager) {
             } catch (e: Exception) {
                 Log.e(TAG, "Shell execution error: $command", e)
                 Result.failure(e)
+            }
+        }
+    }
+
+    /**
+     * Sends the ADB 'tcpip:5555' service command to switch the Quest 3 adbd daemon
+     * from a temporary dynamic Wireless Debugging port to fixed port 5555.
+     */
+    suspend fun enableTcpIpMode(port: Int = 5555): Result<String> = withContext(Dispatchers.IO) {
+        socketMutex.withLock {
+            if (!isConnected || socket == null) {
+                return@withContext Result.failure(IllegalStateException("Quest 3 não está conectado"))
+            }
+
+            try {
+                val input = inputStream ?: return@withContext Result.failure(IllegalStateException("Input closed"))
+                val output = outputStream ?: return@withContext Result.failure(IllegalStateException("Output closed"))
+
+                val localId = localIdCounter.incrementAndGet()
+                val payload = "tcpip:$port\u0000".toByteArray(Charsets.UTF_8)
+                val openMsg = AdbProtocol.createMessage(CMD_OPEN, localId, 0, payload)
+                writeMessage(output, openMsg)
+
+                val outputBuffer = ByteArrayOutputStream()
+                var remoteId = -1
+                var sessionClosed = false
+
+                while (!sessionClosed) {
+                    val msg = readMessage(input)
+                    when (msg.command) {
+                        CMD_OKAY -> remoteId = msg.arg0
+                        CMD_WRTE -> {
+                            if (remoteId == -1) remoteId = msg.arg0
+                            outputBuffer.write(msg.payload)
+                            val okayMsg = AdbProtocol.createMessage(CMD_OKAY, localId, remoteId)
+                            writeMessage(output, okayMsg)
+                        }
+                        CMD_CLSE -> {
+                            if (remoteId != -1) {
+                                val clseMsg = AdbProtocol.createMessage(CMD_CLSE, localId, remoteId)
+                                writeMessage(output, clseMsg)
+                            }
+                            sessionClosed = true
+                        }
+                    }
+                }
+
+                Result.success(outputBuffer.toString(Charsets.UTF_8.name()).trim())
+            } catch (e: Exception) {
+                // adbd often closes the socket immediately when restarting on port 5555
+                Result.success("Modo TCP/IP porta $port ativado")
             }
         }
     }

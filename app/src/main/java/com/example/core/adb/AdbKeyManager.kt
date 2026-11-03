@@ -2,24 +2,35 @@ package com.example.core.adb
 
 import android.content.Context
 import android.util.Base64
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.math.BigInteger
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.security.Principal
 import java.security.PrivateKey
 import java.security.PublicKey
+import java.security.SecureRandom
 import java.security.Signature
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
-import java.math.BigInteger
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import javax.net.ssl.KeyManager
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509ExtendedKeyManager
+import javax.net.ssl.X509TrustManager
 
 /**
- * Manages RSA-2048 keypair generation, persistence, and ADB token signing.
- * The public key format matches the standard Android ADB public key specification
- * so that Meta Quest 3 displays the "Allow USB debugging from this computer" prompt
- * and saves it into /data/misc/adb/adb_keys for subsequent instant reconnections.
+ * Manages RSA-2048 keypair generation, persistence, ADB token signing,
+ * and TLS 1.3 client certificate authentication (for Android 11+ STLS Wireless Debugging).
  */
 class AdbKeyManager(private val context: Context) {
 
@@ -77,15 +88,117 @@ class AdbKeyManager(private val context: Context) {
     }
 
     /**
+     * Creates an SSLContext configured with the ADB RSA keypair for STLS (Wireless Debugging TLS).
+     */
+    fun createSslContext(): SSLContext {
+        val keyPair = getOrCreateKeyPair()
+        val cert = generateSelfSignedX509Certificate(keyPair)
+
+        val keyManager = object : X509ExtendedKeyManager() {
+            override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?): String = "adb"
+            override fun chooseEngineClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, engine: SSLEngine?): String = "adb"
+            override fun chooseServerAlias(keyType: String?, issuers: Array<out Principal>?, socket: Socket?): String? = null
+            override fun getCertificateChain(alias: String?): Array<X509Certificate> = arrayOf(cert)
+            override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String> = arrayOf("adb")
+            override fun getPrivateKey(alias: String?): PrivateKey = keyPair.private
+            override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
+        }
+
+        val trustAllManager = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+
+        return SSLContext.getInstance("TLSv1.3").apply {
+            init(arrayOf<KeyManager>(keyManager), arrayOf<TrustManager>(trustAllManager), SecureRandom())
+        }
+    }
+
+    /**
+     * Generates a valid DER-encoded self-signed X.509 v3 certificate wrapping our RSA-2048 KeyPair.
+     */
+    fun generateSelfSignedX509Certificate(keyPair: KeyPair): X509Certificate {
+        // OID 1.2.840.113549.1.1.11 (sha256WithRSAEncryption) + NULL
+        val sigAlgId = derSequence(
+            byteArrayOf(0x06, 0x09, 0x2A, 0x86.toByte(), 0x48, 0x86.toByte(), 0xF7.toByte(), 0x0D, 0x01, 0x01, 0x0B),
+            byteArrayOf(0x05, 0x00)
+        )
+
+        // Version v3: [0] EXPLICIT INTEGER 2
+        val version = byteArrayOf(0xA0.toByte(), 0x03, 0x02, 0x01, 0x02)
+        // SerialNumber: INTEGER 1
+        val serialNumber = byteArrayOf(0x02, 0x01, 0x01)
+
+        // Issuer / Subject: CN=QuestCommander
+        val cnBytes = "QuestCommander".toByteArray(Charsets.UTF_8)
+        val attrTypeAndValue = derSequence(
+            byteArrayOf(0x06, 0x03, 0x55, 0x04, 0x03), // OID 2.5.4.3 (CommonName)
+            derTag(0x0C, cnBytes) // UTF8String
+        )
+        val rdnSet = derTag(0x31, attrTypeAndValue)
+        val nameSeq = derSequence(rdnSet)
+
+        // Validity: 2024-01-01 to 2049-12-31
+        val notBefore = derTag(0x17, "240101000000Z".toByteArray(Charsets.US_ASCII))
+        val notAfter = derTag(0x17, "491231235959Z".toByteArray(Charsets.US_ASCII))
+        val validity = derSequence(notBefore, notAfter)
+
+        // SubjectPublicKeyInfo is already DER-encoded in keyPair.public.encoded
+        val spki = keyPair.public.encoded
+
+        val tbsCertificate = derSequence(
+            version,
+            serialNumber,
+            sigAlgId,
+            nameSeq,
+            validity,
+            nameSeq,
+            spki
+        )
+
+        val signer = Signature.getInstance("SHA256withRSA")
+        signer.initSign(keyPair.private)
+        signer.update(tbsCertificate)
+        val signatureBytes = signer.sign()
+
+        // BIT STRING: 0x00 (unused bits) + signatureBytes
+        val bitStringPayload = ByteArray(signatureBytes.size + 1)
+        bitStringPayload[0] = 0x00
+        System.arraycopy(signatureBytes, 0, bitStringPayload, 1, signatureBytes.size)
+        val signatureBitString = derTag(0x03, bitStringPayload)
+
+        val certDer = derSequence(tbsCertificate, sigAlgId, signatureBitString)
+        val cf = CertificateFactory.getInstance("X.509")
+        return cf.generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
+    }
+
+    private fun derSequence(vararg elements: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        for (el in elements) out.write(el)
+        return derTag(0x30, out.toByteArray())
+    }
+
+    private fun derTag(tag: Int, content: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(tag)
+        val len = content.size
+        if (len < 128) {
+            out.write(len)
+        } else if (len < 256) {
+            out.write(0x81)
+            out.write(len)
+        } else {
+            out.write(0x82)
+            out.write((len shr 8) and 0xFF)
+            out.write(len and 0xFF)
+        }
+        out.write(content)
+        return out.toByteArray()
+    }
+
+    /**
      * Formats the RSA public key according to Android adb standard format.
-     * Android devices expect an RSAPublicKey struct:
-     * struct RSAPublicKey {
-     *     int len;                  // length of n in 32-bit words
-     *     uint32_t n0inv;           // -1 / n[0] mod 2^32
-     *     uint32_t n[ANDROID_RSA_WORDS]; // modulus as little-endian words
-     *     uint32_t rr[ANDROID_RSA_WORDS]; // R^2 mod n as little-endian words
-     *     int exponent;             // 3 or 65537
-     * } encoded in Base64 followed by " user@device\0".
      */
     fun getAdbPublicKeyPayload(publicKey: PublicKey): ByteArray {
         val rsaPub = publicKey as? RSAPublicKey ?: error("Not an RSAPublicKey")
