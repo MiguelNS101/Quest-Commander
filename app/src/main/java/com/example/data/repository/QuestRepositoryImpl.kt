@@ -53,8 +53,10 @@ class QuestRepositoryImpl(
             onFailure = { error ->
                 val rawMsg = error.message ?: ""
                 val friendlyMsg = when {
+                    rawMsg.contains("CERTIFICATE_UNKNOWN", ignoreCase = true) || rawMsg.contains("SSL", ignoreCase = true) ->
+                        "Chave ADB recusada na porta TLS $trimmedHost:$port (CERTIFICATE_UNKNOWN). A Depuração Sem Fio (TLS) só aceita chaves já autorizadas. Para autorizar sem PC: conecte um cabo USB-C entre seu celular e o Quest 3 por 5 segundos e toque no botão amarelo 'ATIVAR PORTA 5555 VIA CABO USB NO CELULAR'!"
                     rawMsg.contains("ECONNREFUSED", ignoreCase = true) ->
-                        "Conexão recusada em $trimmedHost:$port (ECONNREFUSED). Se você ativou a 'Depuração Sem Fio' direto no Quest 3, a porta inicial NÃO é 5555 (use a porta de 5 dígitos exibida no Quest ou clique em 'Buscar Porta Dinâmica'). Verifique também se o IP não tem erro de digitação (ex: 192.168 vs 192.169)."
+                        "Conexão recusada em $trimmedHost:$port (ECONNREFUSED). Se você ativou a 'Depuração Sem Fio' direto no Quest 3, a porta inicial NÃO é 5555 (use a porta de 5 dígitos exibida no Quest ou clique em 'Buscar Porta no IP')."
                     rawMsg.contains("timeout", ignoreCase = true) || rawMsg.contains("ETIMEDOUT", ignoreCase = true) ->
                         "Tempo esgotado ao conectar em $trimmedHost:$port. Verifique se o IP está na mesma sub-rede Wi-Fi do celular e se a tela do Quest 3 está ligada."
                     else ->

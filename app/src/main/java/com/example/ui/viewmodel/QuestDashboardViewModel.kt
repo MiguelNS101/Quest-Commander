@@ -79,8 +79,15 @@ class QuestDashboardViewModel @JvmOverloads constructor(
         run {
             val phoneIp = networkScanner.getLocalWifiIpv4()
             val defaultPrefix = phoneIp?.substringBeforeLast(".")?.plus(".") ?: "192.168.1."
-            val savedIp = prefs.getString("last_ip", defaultPrefix) ?: defaultPrefix
-            val savedPort = prefs.getString("last_port", "5555") ?: "5555"
+            val rawSavedIp = prefs.getString("last_ip", defaultPrefix) ?: defaultPrefix
+            val rawSavedPort = prefs.getString("last_port", "5555") ?: "5555"
+            // Se o IP salvo anteriormente era o próprio IP do celular (capturado por engano via mDNS), restaura para o prefixo da rede
+            val savedIp = if (phoneIp != null && rawSavedIp.trim() == phoneIp) {
+                "${defaultPrefix}13"
+            } else {
+                rawSavedIp
+            }
+            val savedPort = if (phoneIp != null && rawSavedIp.trim() == phoneIp) "5555" else rawSavedPort
             QuestDashboardUiState(
                 ipAddress = savedIp,
                 port = savedPort,
@@ -199,6 +206,14 @@ class QuestDashboardViewModel @JvmOverloads constructor(
             _uiState.update { it.copy(userMessage = "Digite o IP completo do Quest 3 (ex: 192.168.1.13) antes de buscar a porta") }
             return
         }
+        if (networkScanner.isSameAsLocalPhoneIp(targetIp)) {
+            _uiState.update {
+                it.copy(
+                    userMessage = "O IP $targetIp é o deste próprio celular! Digite o IP do seu Meta Quest 3 (ex: 192.168.1.13)."
+                )
+            }
+            return
+        }
 
         viewModelScope.launch {
             _uiState.update {
@@ -269,6 +284,17 @@ class QuestDashboardViewModel @JvmOverloads constructor(
         val portInt = _uiState.value.port.toIntOrNull() ?: 5555
         if (ip.isBlank()) {
             _uiState.update { it.copy(userMessage = "Informe o endereço IP do Meta Quest 3") }
+            return
+        }
+        if (networkScanner.isSameAsLocalPhoneIp(ip)) {
+            val msg = "Atenção: O IP $ip pertence ao seu próprio celular (não ao Quest 3)! Digite o IP do Quest 3 (ex: 192.168.1.13) ou conecte o cabo USB-C e toque em 'Ativar Porta 5555 via Cabo USB'."
+            addTerminalLog(msg)
+            _uiState.update {
+                it.copy(
+                    connectionState = AdbConnectionState.Error(msg),
+                    userMessage = "Você digitou o IP do próprio celular ($ip). Troque para o IP do Quest 3!"
+                )
+            }
             return
         }
 

@@ -85,6 +85,14 @@ class AdbNetworkScanner(private val context: Context) {
     }
 
     /**
+     * Checks if the entered IP is actually the smartphone's own Wi-Fi IP (e.g., 192.168.1.6).
+     */
+    fun isSameAsLocalPhoneIp(enteredIp: String): Boolean {
+        val localIp = getLocalWifiIpv4() ?: return false
+        return enteredIp.trim() == localIp
+    }
+
+    /**
      * Scans the local /24 subnet for devices with port 5555 open, and queries Android NSD (mDNS)
      * for `_adb._tcp.` and `_adb-tls-connect._tcp.` services.
      */
@@ -125,9 +133,9 @@ class AdbNetworkScanner(private val context: Context) {
             }
         }
 
-        // Merge mDNS results
+        // Merge mDNS results (excluding the phone's own local IP!)
         for (nsd in nsdDevices) {
-            if (discovered.none { it.ipAddress == nsd.ipAddress && it.port == nsd.port }) {
+            if (nsd.ipAddress != localIp && discovered.none { it.ipAddress == nsd.ipAddress && it.port == nsd.port }) {
                 discovered.add(nsd)
             }
         }
@@ -215,7 +223,8 @@ class AdbNetworkScanner(private val context: Context) {
                             override fun onServiceResolved(resolvedInfo: NsdServiceInfo) {
                                 val hostAddr = resolvedInfo.host?.hostAddress
                                 val port = resolvedInfo.port
-                                if (!hostAddr.isNullOrBlank() && port > 0) {
+                                val myPhoneIp = getLocalWifiIpv4()
+                                if (!hostAddr.isNullOrBlank() && port > 0 && hostAddr != myPhoneIp && hostAddr != "127.0.0.1") {
                                     results.add(
                                         DiscoveredAdbDevice(
                                             ipAddress = hostAddr,

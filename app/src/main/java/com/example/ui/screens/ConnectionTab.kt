@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -128,6 +129,77 @@ fun ConnectionTab(
             connectionState = uiState.connectionState,
             pulseAlpha = pulseAlpha
         )
+
+        // Self-Phone IP Warning Banner (e.g. user/scanner put 192.168.1.6 which is the phone itself)
+        val isSelfPhoneIp = uiState.localPhoneIp != null && uiState.ipAddress.trim() == uiState.localPhoneIp
+        AnimatedVisibility(visible = isSelfPhoneIp && !isConnected) {
+            val phoneIp = uiState.localPhoneIp ?: ""
+            val defaultQuestIp = phoneIp.substringBeforeLast(".", "192.168.1") + ".13"
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CyberCoral.copy(alpha = 0.16f)),
+                border = BorderStroke(1.dp, CyberCoral),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("self_ip_warning_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = CyberCoral,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "ESSE IP ($phoneIp) É DO SEU PRÓPRIO CELULAR!",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CyberCoral
+                        )
+                    }
+
+                    Text(
+                        text = "O endereço $phoneIp é deste smartphone (veja 'Celular: $phoneIp' abaixo), e não do Quest 3! " +
+                                "Por isso deu erro SSL CERTIFICATE_UNKNOWN (tentando conectar no próprio celular). " +
+                                "Toque abaixo para voltar ao IP do Quest 3 ($defaultQuestIp).",
+                        fontSize = 12.sp,
+                        color = TextPrimary,
+                        lineHeight = 17.sp
+                    )
+
+                    Button(
+                        onClick = {
+                            onIpChange(defaultQuestIp)
+                            onPortChange("5555")
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CyberCoral,
+                            contentColor = DarkObsidian
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .testTag("fix_self_ip_button")
+                    ) {
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "TROCAR PARA O IP DO QUEST ($defaultQuestIp:5555)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
 
         // Subnet Typo Warning Banner (e.g. 192.169.1.13 vs phone's 192.168.1.6)
         AnimatedVisibility(visible = uiState.suggestedIpFix != null && !isConnected) {
@@ -372,10 +444,10 @@ fun ConnectionTab(
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, CyberAmber),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = CyberAmber),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .heightIn(min = 52.dp)
                             .testTag("usb_otg_activate_button")
                     ) {
                         Icon(Icons.Default.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -383,7 +455,8 @@ fun ConnectionTab(
                         Text(
                             text = "ATIVAR PORTA 5555 VIA CABO USB NO CELULAR (SEM PC)",
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 15.sp
                         )
                     }
 
