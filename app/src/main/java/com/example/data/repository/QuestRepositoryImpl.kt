@@ -262,6 +262,38 @@ class QuestRepositoryImpl(
         return adbClient.executeShell("monkey -p $packageName -c android.intent.category.LAUNCHER 1 2>/dev/null || monkey -p $packageName 1 2>/dev/null")
     }
 
+    override suspend fun openUrlInQuestBrowser(url: String): Result<String> {
+        val raw = url.trim()
+        if (raw.isBlank()) {
+            return Result.failure(IllegalArgumentException("Informe um link válido para abrir no Quest 3"))
+        }
+        val normalizedUrl = if (
+            raw.startsWith("http://", ignoreCase = true) ||
+            raw.startsWith("https://", ignoreCase = true)
+        ) {
+            raw
+        } else {
+            "https://$raw"
+        }
+
+        // Safely quote URL in single quotes so '&', '?', '=', '#' are never interpreted by sh
+        val safeQuotedUrl = "'${normalizedUrl.replace("'", "'\\''")}'"
+
+        // Wake up screen and open in Meta Quest Browser (com.oculus.browser), falling back to standard VIEW intent
+        val cmd = buildString {
+            append("input keyevent 224; ")
+            append("am start -a android.intent.action.VIEW -d $safeQuotedUrl com.oculus.browser 2>&1 ")
+            append("|| am start -a android.intent.action.VIEW -d $safeQuotedUrl 2>&1")
+        }
+
+        return adbClient.executeShell(cmd).map { output ->
+            if (output.contains("Error:", ignoreCase = true) && !output.contains("Starting:", ignoreCase = true)) {
+                throw Exception(output.trim())
+            }
+            normalizedUrl
+        }
+    }
+
     override suspend fun listFiles(directoryPath: String): Result<List<QuestFileItem>> {
         val cleanPath = if (directoryPath.endsWith("/")) directoryPath else "$directoryPath/"
 

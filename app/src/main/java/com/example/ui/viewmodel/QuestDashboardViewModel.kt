@@ -62,6 +62,10 @@ data class QuestDashboardUiState(
     val terminalHistory: List<String> = emptyList(),
     val isExecutingTerminalCmd: Boolean = false,
 
+    // Browser URL Launcher
+    val browserUrlInput: String = "",
+    val isOpeningBrowserUrl: Boolean = false,
+
     // Global Snackbar notification
     val userMessage: String? = null
 )
@@ -418,6 +422,49 @@ class QuestDashboardViewModel @JvmOverloads constructor(
             addTerminalLog("Reiniciando Meta Quest 3...")
             repository.rebootDevice()
             _uiState.update { it.copy(userMessage = "Comando de reinicialização enviado!") }
+        }
+    }
+
+    fun updateBrowserUrlInput(url: String) {
+        _uiState.update { it.copy(browserUrlInput = url) }
+    }
+
+    fun openUrlInQuestBrowser(urlOverride: String? = null) {
+        val rawInput = (urlOverride ?: _uiState.value.browserUrlInput).trim()
+        if (rawInput.isBlank()) {
+            _uiState.update { it.copy(userMessage = "Cole ou digite um link para abrir no navegador do Quest 3") }
+            return
+        }
+        if (urlOverride != null) {
+            _uiState.update { it.copy(browserUrlInput = rawInput) }
+        }
+        if (_uiState.value.connectionState !is AdbConnectionState.Connected) {
+            _uiState.update { it.copy(userMessage = "Conecte-se ao Meta Quest 3 primeiro para enviar o link!") }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isOpeningBrowserUrl = true) }
+            addTerminalLog("Abrindo link no navegador do Quest 3: $rawInput")
+            val res = repository.openUrlInQuestBrowser(rawInput)
+            res.onSuccess { openedUrl ->
+                addTerminalLog("Navegador do Quest 3 aberto em: $openedUrl")
+                _uiState.update {
+                    it.copy(
+                        isOpeningBrowserUrl = false,
+                        userMessage = "Link aberto no navegador do Quest 3!"
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Falha ao abrir link no Quest 3"
+                addTerminalLog("Erro ao abrir link: $msg")
+                _uiState.update {
+                    it.copy(
+                        isOpeningBrowserUrl = false,
+                        userMessage = "Erro ao abrir link: $msg"
+                    )
+                }
+            }
         }
     }
 

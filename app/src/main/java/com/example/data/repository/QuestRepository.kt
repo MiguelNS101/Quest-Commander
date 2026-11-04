@@ -29,6 +29,7 @@ interface QuestRepository {
         onProgress: suspend (current: Int, total: Int, pkg: String, success: Boolean) -> Unit
     ): Map<String, Boolean>
     suspend fun launchPackage(packageName: String): Result<String>
+    suspend fun openUrlInQuestBrowser(url: String): Result<String>
 
     suspend fun listFiles(directoryPath: String): Result<List<QuestFileItem>>
     suspend fun deleteFileOrDirectory(path: String): Result<Boolean>

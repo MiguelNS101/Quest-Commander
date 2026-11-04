@@ -31,8 +31,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
@@ -63,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -100,9 +105,12 @@ fun ConnectionTab(
     onSelectDiscoveredDevice: (DiscoveredAdbDevice) -> Unit = {},
     onLockPort5555Click: () -> Unit = {},
     onActivateOverUsbClick: () -> Unit = {},
+    onBrowserUrlChange: (String) -> Unit = {},
+    onOpenUrlInQuestClick: (String?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isConnected = uiState.connectionState is AdbConnectionState.Connected
+    val clipboardManager = LocalClipboardManager.current
     val isConnecting = uiState.connectionState is AdbConnectionState.Connecting ||
             uiState.connectionState is AdbConnectionState.AwaitingAuthInHeadset
 
@@ -643,7 +651,195 @@ fun ConnectionTab(
                     )
                 }
             }
+        }
 
+        // Open Link in Meta Quest 3 Browser Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = DarkSurface),
+            border = BorderStroke(1.dp, if (isConnected) CyberCyan.copy(alpha = 0.5f) else DarkCardBorder),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("open_url_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Public,
+                            contentDescription = null,
+                            tint = CyberCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "ABRIR LINK NO NAVEGADOR DO QUEST 3",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.0.sp,
+                            color = CyberCyan
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Cole qualquer link do celular para abrir direto no navegador do Meta Quest 3 (com.oculus.browser).",
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+
+                OutlinedTextField(
+                    value = uiState.browserUrlInput,
+                    onValueChange = onBrowserUrlChange,
+                    label = { Text("Link / URL (ex: youtube.com ou https://...)") },
+                    placeholder = { Text("https://...") },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (uiState.browserUrlInput.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onBrowserUrlChange("") },
+                                modifier = Modifier.testTag("clear_url_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Clear,
+                                    contentDescription = "Limpar link",
+                                    tint = TextSecondary
+                                )
+                            }
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CyberCyan,
+                        unfocusedBorderColor = DarkCardBorder,
+                        focusedLabelColor = CyberCyan,
+                        unfocusedLabelColor = TextSecondary,
+                        cursorColor = CyberCyan,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("browser_url_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Paste from Clipboard Button
+                    OutlinedButton(
+                        onClick = {
+                            val clipText = clipboardManager.getText()?.text?.trim().orEmpty()
+                            if (clipText.isNotEmpty()) {
+                                onBrowserUrlChange(clipText)
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CyberViolet),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CyberViolet),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("paste_url_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentPaste,
+                            contentDescription = "Colar da área de transferência",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "COLAR LINK",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    // 1-Tap Paste & Open Directly in Quest Browser
+                    OutlinedButton(
+                        onClick = {
+                            val clipText = clipboardManager.getText()?.text?.trim().orEmpty()
+                            if (clipText.isNotEmpty()) {
+                                onBrowserUrlChange(clipText)
+                                onOpenUrlInQuestClick(clipText)
+                            } else {
+                                onOpenUrlInQuestClick(null)
+                            }
+                        },
+                        enabled = isConnected && !uiState.isOpeningBrowserUrl,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CyberMint),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CyberMint),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("paste_and_open_url_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInBrowser,
+                            contentDescription = "Colar e abrir imediatamente",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "COLAR E ABRIR",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = { onOpenUrlInQuestClick(null) },
+                    enabled = isConnected && uiState.browserUrlInput.isNotBlank() && !uiState.isOpeningBrowserUrl,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CyberCyan,
+                        contentColor = DarkObsidian,
+                        disabledContainerColor = DarkSurfaceVariant,
+                        disabledContentColor = TextMuted
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("open_url_quest_button")
+                ) {
+                    if (uiState.isOpeningBrowserUrl) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = DarkObsidian,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("ABRINDO NO QUEST 3...", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.OpenInBrowser,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isConnected) "ABRIR NO NAVEGADOR DO QUEST 3" else "CONECTE AO QUEST 3 PARA ABRIR LINK",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isConnected) {
             // Headset Telemetry Card
             uiState.deviceInfo?.let { info ->
                 Card(

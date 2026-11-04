@@ -19,15 +19,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,23 +44,28 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -94,7 +105,9 @@ fun MainScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showOpenUrlDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.userMessage) {
         uiState.userMessage?.let { message ->
@@ -133,6 +146,16 @@ fun MainScreen(
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = { showOpenUrlDialog = true },
+                            modifier = Modifier.testTag("top_open_url_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Public,
+                                contentDescription = "Abrir link no navegador do Quest 3",
+                                tint = CyberCyan
+                            )
+                        }
                         if (isConnected) {
                             IconButton(
                                 onClick = { viewModel.wakeUpQuest() },
@@ -227,7 +250,9 @@ fun MainScreen(
                         onScanDynamicPortClick = viewModel::scanDynamicPortOnCurrentIp,
                         onSelectDiscoveredDevice = viewModel::selectDiscoveredDevice,
                         onLockPort5555Click = viewModel::lockQuestToPort5555,
-                        onActivateOverUsbClick = viewModel::activateAdbOverUsbOtg
+                        onActivateOverUsbClick = viewModel::activateAdbOverUsbOtg,
+                        onBrowserUrlChange = viewModel::updateBrowserUrlInput,
+                        onOpenUrlInQuestClick = viewModel::openUrlInQuestBrowser
                     )
 
                     NavigationTab.APPS -> PackagesTab(
@@ -270,6 +295,104 @@ fun MainScreen(
                         onClearTerminal = viewModel::clearTerminal
                     )
                 }
+            }
+
+            if (showOpenUrlDialog) {
+                AlertDialog(
+                    onDismissRequest = { showOpenUrlDialog = false },
+                    containerColor = DarkSurface,
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Public, contentDescription = null, tint = CyberCyan)
+                            Text(
+                                text = "Abrir Link no Quest 3",
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                        }
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "Cole um link copiado no celular para abrir imediatamente no navegador do Meta Quest 3.",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                            OutlinedTextField(
+                                value = uiState.browserUrlInput,
+                                onValueChange = viewModel::updateBrowserUrlInput,
+                                label = { Text("URL / Link") },
+                                placeholder = { Text("https://...") },
+                                singleLine = true,
+                                trailingIcon = {
+                                    if (uiState.browserUrlInput.isNotEmpty()) {
+                                        IconButton(onClick = { viewModel.updateBrowserUrlInput("") }) {
+                                            Icon(Icons.Default.Clear, contentDescription = "Limpar", tint = TextSecondary)
+                                        }
+                                    }
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = CyberCyan,
+                                    unfocusedBorderColor = DarkCardBorder,
+                                    focusedLabelColor = CyberCyan,
+                                    unfocusedLabelColor = TextSecondary,
+                                    cursorColor = CyberCyan,
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dialog_browser_url_input")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val clipText = clipboardManager.getText()?.text?.trim().orEmpty()
+                                    if (clipText.isNotEmpty()) {
+                                        viewModel.updateBrowserUrlInput(clipText)
+                                    }
+                                },
+                                border = BorderStroke(1.dp, CyberCyan),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CyberCyan),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dialog_paste_url_button")
+                            ) {
+                                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("COLAR DA ÁREA DE TRANSFERÊNCIA", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                viewModel.openUrlInQuestBrowser()
+                                showOpenUrlDialog = false
+                            },
+                            enabled = isConnected && uiState.browserUrlInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CyberCyan,
+                                contentColor = DarkObsidian
+                            ),
+                            modifier = Modifier.testTag("dialog_open_url_confirm_button")
+                        ) {
+                            Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("ABRIR NO QUEST 3", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showOpenUrlDialog = false }) {
+                            Text("Cancelar", color = TextSecondary)
+                        }
+                    }
+                )
             }
         }
     }
