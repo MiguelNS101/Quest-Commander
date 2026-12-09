@@ -1,6 +1,0 @@
-{
-  "summary": "Detailed implementation plan for the Meta Quest 3 Remote Control Panel Android application featuring ADB over Wi-Fi, automatic RSA key authentication, batch package manager, APK sideloading, and a VR storage file browser wrapped in a cyberpunk UI theme.",
-  "updatedAt": "2026-11-03T09:54:30.028369923Z",
-  "requestFeedback": true,
-  "userFacing": true
-}
